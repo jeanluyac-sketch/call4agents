@@ -11,7 +11,8 @@ reconcile, it checks the owner the intent names:
 - another process on this host: running while that pid is alive, until `lease` seconds after the intent
   (a reused pid counts as alive: the safe side);
 - another host: running until `lease` seconds after the intent (how long one attempt can run at most), since
-  we cannot see that machine;
+  we cannot see that machine. Its age is OUR wall clock minus the time it wrote, so a clock S seconds behind
+  ours ends its lease S seconds early: lease= must include the clock skew (docs/GUARANTEES.md G1);
 - a record written before the owner was recorded: no check, as before.
 
 Standard library only. Never sends a signal: on Windows os.kill(pid, 0) would END the process."""

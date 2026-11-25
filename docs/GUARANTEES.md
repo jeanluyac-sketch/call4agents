@@ -27,7 +27,31 @@ time. A later call returns the recorded result. If the kit cannot know whether t
   and `c4a.UNKNOWN` when it cannot tell yet.
 - If you pass `idempotent_for=`, the outside API really removes repeated requests that carry the same key, for
   that long.
-- If you pass `lease=`, one attempt never runs longer than that.
+- If you pass `lease=`, one attempt never runs longer than that, minus the clock skew between the machines that
+  share the record (see "The lease and the clocks" below). The default is 600 s.
+
+**The lease and the clocks.** The lease is only read for an attempt whose owner the reader cannot see: a live
+process on this host, or another host. The reader compares ITS wall clock (`time.time()`) with the time the
+owner's process wrote in the intent: `age = reader's now - intent time`, and the attempt counts as possibly
+running while `age < lease`.
+
+- Same host: one clock, no skew (a clock step, for example by NTP, moves the age by the step).
+- Another host whose clock is S seconds BEHIND the reader's: the reader sees the attempt S seconds older than it
+  is, so the lease ends S seconds early. If the attempt is still running then, `reconcile=` can get a truthful
+  "not done yet" and the action can run twice. A clock S seconds AHEAD of the reader's only makes the lease longer
+  (the safe side).
+- So: set `lease=` to the longest time one attempt can take PLUS the largest clock skew you can have between the
+  machines that share the record. With NTP the skew is usually well under a second; without synchronized
+  clocks, add the skew you can have. The kit adds no margin of its own: it cannot measure another machine's clock, and a fixed
+  margin would be wrong for one setup or the other. K35x reproduces the effect with a simulated clock.
+
+**Cancelled while it is admitted (async, 0.8).** An `async` action is admitted in a worker thread. If the caller
+is cancelled while that runs, the thread goes on and may still win the claim; the function is then never called.
+The kit closes that attempt as not run (`tool_abandoned`, its limit holds given back, the same record as after a
+`retry_on` error) and drops its "running in this process" mark, so a retry runs once instead of being refused as
+"still running" until a restart. A yes spent by that admission stays with this action: its retry runs under it,
+and it admits no other call. In an ordered run the action then counts as settled, as after `retry_on`. Reported
+by @jabrailkhalil.
 
 **Checks:**
 
@@ -38,6 +62,11 @@ time. A later call returns the recorded result. If the kit cannot know whether t
 - K29a-f: a call still running is not treated as a crash, also in the moment right after its claim, and two
   callers that give up the same attempt start only one new one. This includes real processes: one is killed
   inside the call, then two resume at once.
+- K35a-d: an async caller cancelled during its admission (the worker thread held right after it won the claim,
+  or right after it handed its plan over): the attempt is recorded as not run, the retry runs once, a yes and a
+  limit hold are not lost, an ordered run goes on, a refused admission writes nothing.
+- K35x: a reader whose clock is 601 s ahead treats a new attempt on another host as over (lease 600 s); one 200 s
+  behind still treats a 700 s old attempt as running.
 - The formal model: `AtMostOnce` holds in every passing configuration ([FORMAL_MODEL.md](FORMAL_MODEL.md)).
 - The property tests: "outside actions per key <= 1" after every step of random runs with racing callers
   ([PROPERTIES.md](PROPERTIES.md)).
@@ -52,7 +81,8 @@ time. A later call returns the recorded result. If the kit cannot know whether t
 **Not covered:**
 
 - A `reconcile` that lies. If it says `None` although the action happened, the action runs again.
-- An attempt that runs longer than `lease=` while its owner is alive on another machine or in another process.
+- An attempt that runs longer than `lease=` (minus the clock skew between the machines) while its owner is
+  alive on another machine or in another process.
 - Power loss, as far as your disk or database does not keep a committed write (the record uses SQLite with
   `synchronous=FULL`, or PostgreSQL's own durability settings).
 - Records changed by hand.

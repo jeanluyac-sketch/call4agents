@@ -18,6 +18,7 @@ import contextvars
 import functools
 import inspect
 import json
+import threading
 import time
 import warnings
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -352,7 +353,9 @@ def effect(fn: Optional[Callable] = None, *, approval: bool = False, name: Optio
       An owner on another machine, or a live process on this host, counts as running for `lease` seconds
       (default 600) after the attempt started; until then the call raises EffectInDoubt instead of asking
       the provider, because a call still running gets a truthful "not done yet". Set lease= to the longest
-      time one attempt of this action can take.
+      time one attempt of this action can take PLUS the largest clock skew between the machines that share
+      the record: the reader's wall clock is compared with the time the owner wrote, so an owner whose clock
+      is S seconds behind the reader's loses S seconds of its lease (docs/GUARANTEES.md G1).
     - approval=True: runs only if c4a.approve(...) recorded a "yes" for these exact arguments.
       One "yes" covers ONE action: a retry or resume of the same action reuses it, a deliberate
       second action (new c4a_key) needs a new "yes". c4a.deny(...) cancels earlier "yes" answers,
@@ -637,6 +640,21 @@ def effect(fn: Optional[Callable] = None, *, approval: bool = False, name: Optio
                 return None
             return min(30.0, backoff * (2 ** n))
 
+        def never_ran(plan: Dict[str, Any]) -> None:
+            """An admitted attempt whose function was never called (its async caller was cancelled during the
+            admission): close it as not happened, as after a retry_on error (tool_abandoned, limit holds given
+            back), then take its running mark back. The yes its claim spent stays with this action: the retry runs
+            under it and it admits nothing else (as after retry_on). Reported by @jabrailkhalil (0.8 review)."""
+            if "replay" in plan:
+                return
+            try:
+                current_ledger().give_up(plan["run_id"], plan["key"], plan["attempt"],
+                                         payload={"error": "cancelled while it was being admitted; the function "
+                                                           "never ran"},
+                                         release=tuple(held_names(plan["run_id"])))
+            finally:
+                _owner.finished(intent_key(plan["key"], plan["attempt"]))
+
         if inspect.iscoroutinefunction(f):
             @functools.wraps(f)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -645,8 +663,31 @@ def effect(fn: Optional[Callable] = None, *, approval: bool = False, name: Optio
                 call_args = _bound_args(f, args, kwargs, exclude)
                 n = 0
                 while True:
+                    # A cancel while the worker thread admits does not stop the thread: it may still win the claim.
+                    # Whoever sees the other side gone closes a won attempt as never run: the thread if the caller
+                    # was cancelled first, the caller if the thread had already handed its plan over.
+                    handover: Dict[str, Any] = {"cancelled": False}
+                    lock = threading.Lock()
+
+                    def admit() -> Dict[str, Any]:
+                        plan = check(call_args, explicit)
+                        with lock:
+                            if not handover["cancelled"]:
+                                handover["plan"] = plan
+                                return plan
+                        never_ran(plan)
+                        return plan
+
                     # in a worker thread: waiting for another caller must not block the event loop
-                    plan = await asyncio.to_thread(contextvars.copy_context().run, check, call_args, explicit)
+                    try:
+                        plan = await asyncio.to_thread(contextvars.copy_context().run, admit)
+                    except asyncio.CancelledError:
+                        with lock:
+                            handover["cancelled"] = True
+                            handed = handover.get("plan")
+                        if handed is not None:
+                            never_ran(handed)
+                        raise
                     if "replay" in plan:
                         return plan["replay"]
                     token = _EFFECT_KEY.set(plan["key"])

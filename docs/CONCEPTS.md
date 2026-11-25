@@ -70,7 +70,9 @@ twice. So each intent names its owner: the machine, the process and a token for 
 `reconcile` only when that owner is provably not running the call any more. That is either a process on this machine
 that has ended, or this process when the call is no longer in progress. An owner on another machine, or another
 live process on this machine, counts as running for `lease=` seconds (default 600) after the attempt started.
-Until then, the call raises `EffectInDoubt`. Set `lease=` to the longest time one attempt of the action can take.
+Until then, the call raises `EffectInDoubt`. Set `lease=` to the longest time one attempt of the action can take,
+plus the largest clock skew between the machines that share the record (the lease is measured with the reader's
+clock against the time the owner wrote; see GUARANTEES G1).
 Versions before this rule (up to 0.7.1) asked too early: see the CHANGELOG, Fix 17.
 
 Two more ways to leave doubt:
