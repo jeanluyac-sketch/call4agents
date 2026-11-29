@@ -669,6 +669,8 @@ def copy_tree(dst: Path) -> None:
         shutil.copy(ROOT / "tests" / f, dst / "tests" / f)
     for f in ("action.yml", "pyproject.toml"):            # tests.test_action reads both
         shutil.copy(ROOT / f, dst / f)
+    (dst / "docs").mkdir()
+    shutil.copy(ROOT / "docs" / "GUARANTEES.md", dst / "docs" / "GUARANTEES.md")   # K35x reads G1
     shutil.copytree(ROOT / "bench", dst / "bench", ignore=shutil.ignore_patterns("__pycache__", "results", "*.md"))
 
 

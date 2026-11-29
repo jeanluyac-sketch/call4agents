@@ -1147,9 +1147,30 @@ def k35():
     got, retry, other = asyncio.run(scene_b())
     uses = len(_raw_rows(lg, "approval_used"))
     seen = (got, abandoned(lg, k), retry, other, paid, uses)
-    check("K35b with approval and a Limit of 1: the cancelled admission's yes and hold are not lost: the retry runs "
+    check("K35b with approval and a Limit of 1: the yes spent by the cancelled admission is not lost: the retry runs "
           "once under the same yes, another call still needs its own yes, one yes used",
           seen == ("cancelled", ["cancelled"], "refunded", "ApprovalRequired", [7], 1), seen)
+    owner_mod._ACTIVE.pop(intent_key(k, 1), None)
+
+    # b2: the hold of the cancelled admission is given back: with a Limit of 1 ANOTHER action fits now (then the
+    # cancelled one's retry is over the limit, as it must be). With the hold kept, the other action was refused.
+    lg = fresh()
+    paid = []
+
+    async def send(amount):
+        paid.append(amount)
+        return "sent"
+    send = c4a.effect(send, name="k35.send", limit=c4a.Limit("k35-one-b2", 1))
+    k = effect_key("k35b2", "k35.send", {"amount": 7})
+    g = gated(lg)
+
+    async def scene_b2():
+        with c4a.run("k35b2"):
+            got = await cancel_in_admission(send, g, intent_key(k, 1), amount=7)
+            return got, await outcome(send, amount=8), await outcome(send, amount=7)
+    seen = asyncio.run(scene_b2()) + (paid,)
+    check("K35b2 the limit hold of the cancelled admission is given back: another action fits a Limit of 1, "
+          "the cancelled one's retry is then over it", seen == ("cancelled", "sent", "LimitReached", [8]), seen)
     owner_mod._ACTIVE.pop(intent_key(k, 1), None)
 
     # c: an ordered run. An action that provably never ran is settled (as after retry_on), so the next one goes on.
