@@ -1,4 +1,6 @@
-# Call4Agents for JavaScript and TypeScript (0.1.0, not published yet)
+# Call4Agents for JavaScript and TypeScript (0.1.0, experimental)
+
+**Experimental.** The API may change before 1.0, and it has less field use than the Python kit. Install with `npm install call4agents@experimental`.
 
 One yes, one payment, even after a crash. This is a TypeScript port of the core of the Python kit
 `call4agents`: approved tool calls of an AI agent run at most once, also after a crash, a retry or a resume.
