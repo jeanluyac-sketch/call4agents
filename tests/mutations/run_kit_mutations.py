@@ -43,8 +43,8 @@ MUTATIONS = [
      "        skip = (", "tests.test_c4a_kit"),
     ("K18 exception message lost", INIT, "self.tool, self.call_args = tool, args      #", "self.tool, self.args = tool, args      #", "tests.test_c4a_kit"),
     ("K18 async wait blocks the loop", INIT,
-     "plan = await asyncio.to_thread(contextvars.copy_context().run, check, call_args, explicit)",
-     "plan = check(call_args, explicit)", "tests.test_c4a_kit"),
+     "plan = await asyncio.to_thread(contextvars.copy_context().run, admit)",
+     "plan = admit()", "tests.test_c4a_kit"),
     # --- K21: a named action reused with other arguments is a conflict (issue #1)
     ("K21 a reused key returns another call's result", INIT,
      "if first is not None and not _same_args(first", "if False and first is not None and not _same_args(first",
@@ -163,6 +163,18 @@ MUTATIONS = [
      'if (False and lg.latest("tool_done", k) is None', "tests.test_c4a_kit"),
     ("K34b the admitter's clock is not read", LEDGER, "now = time.time()        # the record's clock rule",
      "now = 0.0        # the record's clock rule", "tests.test_c4a_kit"),
+    # --- K35 (0.8 review by @jabrailkhalil): an async caller cancelled during its admission
+    ("K35 the thread keeps a won claim of a cancelled caller", INIT, "                        never_ran(plan)" + chr(10),
+     "                        pass" + chr(10), "tests.test_c4a_kit"),
+    ("K35 a handed-over plan is not closed", INIT, "never_ran(handed)", "pass", "tests.test_c4a_kit"),
+    ("K35 not recorded as not run", INIT, "current_ledger().give_up(plan[", "(lambda *a, **k: None)(plan[",
+     "tests.test_c4a_kit"),
+    ("K35 the limit hold is kept", INIT, 'release=tuple(held_names(plan["run_id"])))', "release=())",
+     "tests.test_c4a_kit"),
+    ("K35 the running mark is kept", INIT, '_owner.finished(intent_key(plan["key"], plan["attempt"]))', "pass",
+     "tests.test_c4a_kit"),
+    ("K35x the lease is not read", "call4agents/owner.py", "age = time.time() - float(intent.get(\"t\") or 0)",
+     "age = float(\"inf\")", "tests.test_c4a_kit"),
     ("MS5 the ordered loop is not ordered", MULTI, 'ordered=mode == "guard_ordered"', "ordered=False", "tests.test_multi_step"),
     ("ST9 an expired yes is not shown", STORY, 'elif kind == "approval" and p.get("exp")', 'elif False and p.get("exp")',
      "tests.test_story"),
@@ -195,6 +207,10 @@ MUTATIONS = [
     ("P14 any object's str() accepted", LEDGER, "    raise TypeError(f\"{type(o).__name__} is not a type with a stable", "    return str(o)" + chr(10) + "    raise TypeError(f\"{type(o).__name__} is not a type with a stable", "tests.test_c4a_production"),
     ("P14 deep nesting not caught", LEDGER, "    if _too_deep(value):", "    if False:", "tests.test_c4a_production"),
     ("P15 damaged row unexplained", LEDGER, "        except ValueError as exc:" + chr(10) + "            raise LedgerError(f\"row", "        except ZeroDivisionError as exc:" + chr(10) + "            raise LedgerError(f\"row", "tests.test_c4a_production"),
+    ("P15b a number payload reaches json.loads", LEDGER, "        if not isinstance(text, str):" + chr(10),
+     "        if False:" + chr(10), "tests.test_c4a_production"),
+    ("P15c a missing format version is a TypeError", LEDGER, "            found = int(row[0])" + chr(10) + "        except (TypeError, ValueError):",
+     "            found = int(row[0])" + chr(10) + "        except ValueError:", "tests.test_c4a_production"),
     # --- K20: framework context left out of the key
     ("K20 exclude ignored", INIT, "    for name_ in exclude:" + chr(10) + "        out.pop(name_, None)", "    pass", "tests.test_c4a_kit"),
     ("K20 context only as first parameter", "call4agents/adapters/_common.py", "    for p in params:" + chr(10) + "        ann = p.annotation",
@@ -653,6 +669,8 @@ def copy_tree(dst: Path) -> None:
         shutil.copy(ROOT / "tests" / f, dst / "tests" / f)
     for f in ("action.yml", "pyproject.toml"):            # tests.test_action reads both
         shutil.copy(ROOT / f, dst / f)
+    (dst / "docs").mkdir()
+    shutil.copy(ROOT / "docs" / "GUARANTEES.md", dst / "docs" / "GUARANTEES.md")   # K35x reads G1
     shutil.copytree(ROOT / "bench", dst / "bench", ignore=shutil.ignore_patterns("__pycache__", "results", "*.md"))
 
 

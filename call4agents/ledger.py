@@ -227,7 +227,13 @@ class Ledger:
 
     def _tables(self, conn: Any, schema: str) -> None:
         """Format check, table and indexes: the same for every store, so the guarantees are the same."""
-        found = int(conn.execute("SELECT v FROM meta WHERE k = 'schema_version'").fetchone()[0])
+        row = conn.execute("SELECT v FROM meta WHERE k = 'schema_version'").fetchone()
+        try:
+            found = int(row[0])
+        except (TypeError, ValueError):
+            # Damaged: no row although the insert above saw its key (a damaged index), or a NULL or a non-number
+            # (weekly property run, 25 Nov: TypeError, not LedgerError). ValueError: the caller names the record.
+            raise ValueError("its format version is missing or not a number (the file is damaged)") from None
         if found > SCHEMA_VERSION:
             raise LedgerError(f"{self.path} was written by a newer Call4Agents (format {found}, this kit "
                               f"reads up to {SCHEMA_VERSION}). Upgrade call4agents; never downgrade a run record.")
@@ -600,6 +606,11 @@ class Ledger:
     def _payload(self, seq: int, text: Optional[str], kind: Optional[str] = None) -> Any:
         if text is None:
             return None
+        if not isinstance(text, str):
+            # The kit writes payloads as JSON text only. A damaged record header can make SQLite hand back a number
+            # or bytes here, and json.loads(2.5) raised TypeError, not LedgerError (weekly property run, 23 Nov).
+            raise LedgerError(f"row {seq} of {self.path} is damaged (its payload is a {type(text).__name__}, not "
+                              "JSON text). The record was edited by hand or corrupted; run `call4agents verify` on it.")
         try:
             value = json.loads(text)
         except ValueError as exc:

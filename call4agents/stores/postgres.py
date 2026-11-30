@@ -113,7 +113,7 @@ class PostgresLedger(Ledger):
         self.secret = secret
         try:
             self._setup()
-        except psycopg.Error as exc:
+        except (psycopg.Error, ValueError) as exc:      # ValueError: a damaged format version (as SQLite)
             raise LedgerError(f"{self.path} is not a usable Call4Agents run record ({exc})") from exc
         env_old = os.environ.get("C4A_OLD_SECRETS", "")
         self.old_secrets = list(old_secrets or []) + [x.encode() for x in env_old.split(",") if x]

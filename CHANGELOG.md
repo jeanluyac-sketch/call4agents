@@ -16,6 +16,28 @@
   nothing else changes for runs that are not ordered.
 - Everything else is opt-in: `ttl=`, `version=` and `ordered=True` change nothing when not used.
 
+**Fixed: an async caller cancelled during its admission (reported by @jabrailkhalil)**
+- An `async` action is admitted in a worker thread. If the caller was cancelled while that ran, the thread went on
+  and could win the claim, but the function was never called and nothing recorded that. The attempt kept its
+  "running in this process" mark: a retry with `reconcile=` or `idempotent_for=` raised `EffectInDoubt("it is still
+  running in this process")` until the process restarted; without them it stayed in doubt. Nothing ran twice (the
+  safe side), but a call that provably never ran could not be retried. Now the thread (or the caller, if the thread
+  had already handed its plan over) closes such an attempt as not run: `tool_abandoned`, limit holds given back,
+  the mark dropped, the same record as after a `retry_on` error. A yes spent by the admission stays with that
+  action (its retry runs under it; it admits no other call); in an ordered run the action counts as settled.
+  K35a-d reproduce it: before the fix the retry was refused as still running (K35a) or in doubt (K35b, K35c).
+- Documented: the lease compares the reader's wall clock with the time the owner wrote, so a machine whose clock
+  is S seconds behind the reader's loses S seconds of its lease. `lease=` must be the longest attempt plus the
+  largest clock skew between the machines (GUARANTEES G1, the `lease=` docs; K35x shows it with a simulated
+  clock). No margin is added by the kit: it cannot measure another machine's clock. Reported by @jabrailkhalil.
+
+**Fixed: a damaged record gave TypeError instead of LedgerError (weekly property run)**
+- A payload that SQLite hands back as a number (a damaged record header) reached `json.loads` and raised
+  `TypeError`; it now raises `LedgerError("row N ... is damaged")` like other damaged rows (P15b). A format version
+  that reads as missing or NULL raised `TypeError` when the record was opened; it now gives "not a usable run
+  record" (P15c; PostgreSQL gives the same). Found by the weekly long property run (23 Nov) and a long run of the
+  files group while fixing it. Nothing ran in either case.
+
 **The crash test in any CI ([docs/CI_CRASHTEST.md](docs/CI_CRASHTEST.md))**
 - The GitHub Action writes the crashtest report (which call ran twice, where, the one-line fix) to the job summary,
   and an error annotation when an action ran twice or without approval. Exit codes and inputs are unchanged.

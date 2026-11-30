@@ -61,7 +61,9 @@ Mark a function that changes the outside world.
   An owner on another machine, or a live process on this host, counts as running for `lease` seconds
   (default 600) after the attempt started; until then the call raises EffectInDoubt instead of asking
   the provider, because a call still running gets a truthful "not done yet". Set lease= to the longest
-  time one attempt of this action can take.
+  time one attempt of this action can take PLUS the largest clock skew between the machines that share
+  the record: the reader's wall clock is compared with the time the owner wrote, so an owner whose clock
+  is S seconds behind the reader's loses S seconds of its lease (docs/GUARANTEES.md G1).
 - approval=True: runs only if c4a.approve(...) recorded a "yes" for these exact arguments.
   One "yes" covers ONE action: a retry or resume of the same action reuses it, a deliberate
   second action (new c4a_key) needs a new "yes". c4a.deny(...) cancels earlier "yes" answers,

@@ -289,6 +289,57 @@ def main():
     check("P15 a damaged row gives a LedgerError naming the row and the record",
           m15 is not None and "damaged" in m15 and "row" in m15 and not m15.startswith("WRONG"), m15)
 
+    # P15b a payload that SQLite hands back as a number (a damaged record header; weekly property run 23 Nov:
+    # TypeError from json.loads(float), not LedgerError). TEXT affinity turns a number into text on write, so the
+    # column is declared BLOB for the write and TEXT again after it, as a flipped header byte leaves it.
+    p15b = tmp()
+    c4a.init(p15b, secret=b"s" * 16)
+    k15b = effect_key("dmg", "prod.dmg", {"x": 2})
+    for decl in (("payload TEXT", "payload BLOB"), ("payload BLOB", "payload TEXT")):
+        con = sqlite3.connect(p15b)
+        con.execute("PRAGMA writable_schema=ON")
+        con.execute("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE name = 'entries'", decl)
+        con.commit()
+        con.close()
+        if decl[1] == "payload BLOB":
+            con = sqlite3.connect(p15b)
+            con.execute("INSERT INTO entries (run_id, kind, key, payload, t) VALUES ('dmg', 'tool_done', ?, 2.5, 0)",
+                        (k15b,))
+            con.commit()
+            con.close()
+    con = sqlite3.connect(p15b)
+    stored = con.execute("SELECT typeof(payload) FROM entries WHERE key = ?", (k15b,)).fetchone()
+    con.close()
+    c4a.init(p15b, secret=b"s" * 16)
+    ran15b = []
+    dmg2 = c4a.effect(lambda x: ran15b.append(x), name="prod.dmg")
+    with c4a.run("dmg"):
+        m15b = raises(LedgerError, lambda: dmg2(x=2))
+    check("P15b a payload stored as a number (2.5) gives LedgerError naming the row, not TypeError; nothing runs",
+          stored == ("real",) and m15b is not None and "damaged" in m15b and "row" in m15b
+          and not m15b.startswith("WRONG") and not ran15b, (stored, m15b, ran15b))
+
+    # P15c a format version that reads as NULL (weekly property run, 25 Nov: a damaged file gave TypeError when
+    # opened). NOT NULL is dropped from the schema for the write and put back after it, as damage leaves it.
+    p15c = tmp()
+    c4a.init(p15c, secret=b"s" * 16)
+    for old_decl, new_decl, then in (("v TEXT NOT NULL", "v TEXT", "UPDATE meta SET v = NULL"),
+                                     ("v TEXT", "v TEXT NOT NULL", None)):
+        con = sqlite3.connect(p15c)
+        con.execute("PRAGMA writable_schema=ON")
+        con.execute("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE name = 'meta'", (old_decl, new_decl))
+        con.commit()
+        con.close()
+        if then:
+            con = sqlite3.connect(p15c)
+            con.execute(then)
+            con.commit()
+            con.close()
+    m15c = raises(LedgerError, lambda: c4a.init(p15c, secret=b"s" * 16))
+    check("P15c a NULL format version gives LedgerError naming the record when it is opened, not TypeError",
+          m15c is not None and "not a usable" in m15c and "format version" in m15c and not m15c.startswith("WRONG"),
+          m15c)
+
     # P17 the kit says "Python 3.10 or newer" but only 3.12 is installed here: scan the source for syntax and
     # library names that do not exist on 3.10, after proving the scan finds a planted example
     def py310_problems(text, where):

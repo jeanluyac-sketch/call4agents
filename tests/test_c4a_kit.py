@@ -1042,6 +1042,210 @@ def k34():
           (out, tries))
 
 
+def k35():
+    """K35 (0.8 review by @jabrailkhalil): an async caller cancelled while its admission runs in the worker thread.
+    The thread goes on and may win the claim; the function is then never called. Before the fix the attempt kept
+    its "running in this process" mark (a retry with reconcile= was refused until restart) and stayed in doubt.
+    A hook on the record's claim blocks the worker thread right after it won, so the cancel lands exactly there."""
+    import threading
+    from call4agents import owner as owner_mod
+    from call4agents.ledger import effect_key, intent_key
+
+    def gated(lg):
+        g = {"armed": True, "in": threading.Event(), "go": threading.Event()}
+        for name in ("claim", "claim_approved", "claim_limited"):
+            def hook(*a, _real=getattr(lg, name), **kw):
+                try:
+                    return _real(*a, **kw)
+                finally:
+                    if g["armed"]:
+                        g["armed"] = False
+                        g["in"].set()
+                        g["go"].wait(5)
+            setattr(lg, name, hook)
+        return g
+
+    async def cancel_in_admission(fn, g, running, late=False, **kw):
+        """Cancel fn(**kw) while its admission is held in the thread. late=True: let the thread finish first
+        (blocking the loop), so the cancel lands after the plan was handed over but before the caller got it."""
+        task = asyncio.ensure_future(fn(**kw))
+        await asyncio.to_thread(g["in"].wait, 5)
+        if late:
+            g["go"].set()
+            time.sleep(0.5)            # blocks the loop on purpose: the thread returns its plan meanwhile
+        task.cancel()
+        try:
+            await task
+            got = "returned"
+        except asyncio.CancelledError:
+            got = "cancelled"
+        g["go"].set()
+        for _ in range(100):           # the worker thread goes on: wait (bounded) until it let go of the attempt
+            if running not in owner_mod._ACTIVE:
+                break
+            await asyncio.sleep(0.01)
+        return got
+
+    async def outcome(fn, **kw):
+        try:
+            return await fn(**kw)
+        except c4a.OrderRefused:
+            return "OrderRefused"
+        except c4a.EffectInDoubt as e:
+            return "EffectInDoubt:" + ("running" if "still running in this process" in str(e) else "doubt")
+        except c4a.ApprovalRequired:
+            return "ApprovalRequired"
+        except c4a.LimitReached:
+            return "LimitReached"
+
+    def abandoned(lg, k, attempt=1):
+        return [e["payload"].get("error", "")[:9] for e in lg.entries_for_key(k, "tool_abandoned")
+                if e["payload"].get("attempt") == attempt]
+
+    # a: reconcile= set (the reviewer's case). The retry must run once, not be refused as "still running".
+    for late in (False, True):
+        lg = fresh()
+        paid = []
+
+        async def pay(amount):
+            paid.append(amount)
+            return "paid"
+        pay = c4a.effect(pay, name="k35.pay", reconcile=lambda amount: None)
+        k = effect_key("k35a", "k35.pay", {"amount": 5})
+        g = gated(lg)
+
+        async def scene():
+            with c4a.run("k35a"):
+                got = await cancel_in_admission(pay, g, intent_key(k, 1), late=late, amount=5)
+                return got, await outcome(pay, amount=5), await outcome(pay, amount=5)
+        got, retry, again = asyncio.run(scene())
+        seen = (got, abandoned(lg, k), intent_key(k, 1) in owner_mod._ACTIVE, retry, again, paid)
+        check(f"K35a{'2' if late else ''} cancelled during admission ({'after the thread handed its plan over' if late else 'while the thread holds the won claim'}): "
+              "attempt 1 is recorded as not run, the mark is gone, the retry runs once and then replays",
+              seen == ("cancelled", ["cancelled"], False, "paid", "paid", [5]), seen)
+        owner_mod._ACTIVE.pop(intent_key(k, 1), None)     # a failing run must not leak into the next checks
+
+    # b: approval=True with a Limit of 1. The yes spent by the cancelled admission stays with THIS action (its
+    # retry runs under it, as after retry_on) and admits nothing else; the hold is given back, so the retry fits.
+    lg = fresh()
+    paid = []
+
+    async def refund(amount):
+        paid.append(amount)
+        return "refunded"
+    refund = c4a.effect(refund, name="k35.refund", approval=True, limit=c4a.Limit("k35-one", 1))
+    k = effect_key("k35b", "k35.refund", {"amount": 7})
+    g = gated(lg)
+
+    async def scene_b():
+        with c4a.run("k35b"):
+            c4a.approve(refund, amount=7)
+            got = await cancel_in_admission(refund, g, intent_key(k, 1), amount=7)
+            retry = await outcome(refund, amount=7)
+            other = await outcome(refund, amount=8)                # no yes of its own
+            return got, retry, other
+    got, retry, other = asyncio.run(scene_b())
+    uses = len(_raw_rows(lg, "approval_used"))
+    seen = (got, abandoned(lg, k), retry, other, paid, uses)
+    check("K35b with approval and a Limit of 1: the yes spent by the cancelled admission is not lost: the retry runs "
+          "once under the same yes, another call still needs its own yes, one yes used",
+          seen == ("cancelled", ["cancelled"], "refunded", "ApprovalRequired", [7], 1), seen)
+    owner_mod._ACTIVE.pop(intent_key(k, 1), None)
+
+    # b2: the hold of the cancelled admission is given back: with a Limit of 1 ANOTHER action fits now (then the
+    # cancelled one's retry is over the limit, as it must be). With the hold kept, the other action was refused.
+    lg = fresh()
+    paid = []
+
+    async def send(amount):
+        paid.append(amount)
+        return "sent"
+    send = c4a.effect(send, name="k35.send", limit=c4a.Limit("k35-one-b2", 1))
+    k = effect_key("k35b2", "k35.send", {"amount": 7})
+    g = gated(lg)
+
+    async def scene_b2():
+        with c4a.run("k35b2"):
+            got = await cancel_in_admission(send, g, intent_key(k, 1), amount=7)
+            return got, await outcome(send, amount=8), await outcome(send, amount=7)
+    seen = asyncio.run(scene_b2()) + (paid,)
+    check("K35b2 the limit hold of the cancelled admission is given back: another action fits a Limit of 1, "
+          "the cancelled one's retry is then over it", seen == ("cancelled", "sent", "LimitReached", [8]), seen)
+    owner_mod._ACTIVE.pop(intent_key(k, 1), None)
+
+    # c: an ordered run. An action that provably never ran is settled (as after retry_on), so the next one goes on.
+    lg = fresh()
+    done = []
+
+    async def step(name):
+        done.append(name)
+        return name
+    step = c4a.effect(step, name="k35.step")
+    k = effect_key("k35c", "k35.step", {"name": "first"})
+    g = gated(lg)
+
+    async def scene_c():
+        with c4a.run("k35c", ordered=True):
+            got = await cancel_in_admission(step, g, intent_key(k, 1), name="first")
+            return got, await outcome(step, name="second"), await outcome(step, name="first")
+    seen = asyncio.run(scene_c()) + (done,)
+    check("K35c in an ordered run the cancelled action counts as not run: the next action runs, the first one "
+          "still runs once when called again", seen == ("cancelled", "second", "first", ["second", "first"]), seen)
+    owner_mod._ACTIVE.pop(intent_key(k, 1), None)
+
+    # d: the admission is refused in the thread (no yes): nothing to close, nothing written, no mark.
+    lg = fresh()
+
+    async def nope(amount):
+        return "ran"
+    nope = c4a.effect(nope, name="k35.nope", approval=True)
+    k = effect_key("k35d", "k35.nope", {"amount": 1})
+    g = gated(lg)
+
+    async def scene_d():
+        with c4a.run("k35d"):
+            return await cancel_in_admission(nope, g, intent_key(k, 1), amount=1)
+    got = asyncio.run(scene_d())
+    seen = (got, lg.entries_for_key(k), intent_key(k, 1) in owner_mod._ACTIVE)
+    check("K35d a cancelled admission that was refused leaves no row and no mark", seen == ("cancelled", [], False),
+          seen)
+
+    # x: the lease compares the READER's wall clock with the writer's intent time (docs/GUARANTEES.md G1). An
+    # attempt on another host, started just now, lease 600 s: a reader whose clock is 601 s ahead treats it as
+    # over at once; a reader 200 s behind still treats a 700 s old one as running (safe side).
+    real = owner_mod.time.time
+
+    class Clock:
+        offset = 0.0
+
+        @staticmethod
+        def time():
+            return real() + Clock.offset
+
+        def __getattr__(self, name):
+            return getattr(__import__("time"), name)
+    away = {"host": "k35-other-host", "pid": 1, "token": "x"}
+    seen = {}
+    owner_mod.time = Clock()
+    try:
+        for label, offset, age in (("same clock, new", 0, 0), ("reader 601 s ahead, new", 601, 0),
+                                   ("reader 200 s behind, 700 s old", -200, 700), ("same clock, 700 s old", 0, 700)):
+            Clock.offset = offset
+            intent = {"t": real() - age, "payload": {"owner": away}}
+            seen[label] = owner_mod.may_still_run("k35x#1", intent, 600.0) is not None
+    finally:
+        owner_mod.time = __import__("time")
+    docs = (Path(__file__).resolve().parents[1] / "docs" / "GUARANTEES.md").read_text(encoding="utf-8")
+    g1 = docs[docs.index("## G1"):docs.index("## G2")] if "## G1" in docs and "## G2" in docs else ""
+    lease_doc = c4a.effect.__doc__ or ""
+    check("K35x the lease moves by the clock skew between hosts (reader ahead: over early), and G1 and the lease= "
+          "docs say how much margin to add", seen == {"same clock, new": True, "reader 601 s ahead, new": False,
+                                                       "reader 200 s behind, 700 s old": True,
+                                                       "same clock, 700 s old": False}
+          and "clock" in g1 and "skew" in g1 and "skew" in lease_doc, (seen, "clock" in g1, "skew" in g1,
+                                                                        "skew" in lease_doc))
+
+
 def main():
     sent = []
 
@@ -2183,6 +2387,7 @@ def main():
     k32()
     k33()
     k34()
+    k35()
 
     # K7 the core imports only the standard library
     import ast
