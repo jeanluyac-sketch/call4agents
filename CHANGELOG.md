@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**Repository and docs site (no change to the library)**
+- The secret scan run before every commit (`tests/secret_scan.py`, also used for the docs site on gh-pages) now
+  skips a `.mp4` file only when its bytes really are an MP4 (the `ftyp` box at bytes 4-8). Reason: the site now
+  carries the explainer video, and the scan read it as text (about 24,000 false findings). A text file renamed
+  `.mp4` is still scanned; the scan's built-in self-check proves both cases on every run, and refuses to report
+  clean if the rule is broken. Nothing else in the scan changed.
+
 ## 0.8.0
 
 **Behaviour changes from 0.7.3 (read before upgrading)**
