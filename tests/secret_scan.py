@@ -64,8 +64,19 @@ def scan_text(text, where, out):
 BINARY = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".whl", ".gz", ".zip", ".pyc", ".woff", ".woff2")
 
 
-def is_binary(path: str) -> bool:
-    return path.split("@")[0].lower().endswith(BINARY)
+VIDEO = (".mp4",)
+
+
+def is_video(data: bytes) -> bool:
+    """An MP4 starts with a box whose type, at bytes 4-8, is 'ftyp'. A text file renamed .mp4 does not."""
+    return len(data) >= 12 and data[4:8] == b"ftyp"
+
+
+def is_binary(path: str, data: bytes = b"") -> bool:
+    name = path.split("@")[0].lower()
+    if name.endswith(VIDEO):                         # skipped only when the bytes really are an MP4
+        return is_video(data)
+    return name.endswith(BINARY)
 
 
 def git(*a):
@@ -77,7 +88,10 @@ def canary_ok():
     fake_key = "AKIA" + "Q" * 16
     fake_mail = "some" + "one" + "@" + "realmail.com"
     scan_text(f'k = "{fake_key}"\nmail: {fake_mail}\nx' + chr(0) + "y\n", "canary", found)
-    return "aws_key" in found and "email" in found and "control_char" in found
+    real_mp4 = bytes(3) + bytes([24]) + b"ftypmp42" + bytes(8)
+    renamed_text = f'k = "{fake_key}"\n'.encode()
+    mp4_rule = is_binary("v.mp4", real_mp4) and not is_binary("v.mp4", renamed_text)
+    return "aws_key" in found and "email" in found and "control_char" in found and mp4_rule
 
 
 def blobs(history):
@@ -105,7 +119,7 @@ def main():
         return 2
     out, files = defaultdict(set), 0
     for where, data in blobs("--history" in sys.argv):
-        if is_binary(where):                         # by file type: a NUL inside a .py must be REPORTED, not skipped
+        if is_binary(where, data):                         # by file type: a NUL inside a .py must be REPORTED, not skipped
             continue
         files += 1
         scan_text(data.decode("utf-8", errors="replace"), where, out)
