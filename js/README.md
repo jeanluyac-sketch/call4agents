@@ -8,9 +8,13 @@ It uses the same run record (one SQLite file), so a JavaScript service and a Pyt
 
 No runtime dependencies. It needs Node.js 22.13 or newer (it uses the built-in `node:sqlite`).
 
-## Install (from source for now)
+## Install
 
-The package is not on npm yet. Build it from this repository:
+```sh
+npm install call4agents@experimental
+```
+
+The package is experimental (0.1.0): the API may change before 1.0. To build it from this repository instead:
 
 ```sh
 git clone https://github.com/salahmakboul/call4agents.git
@@ -19,8 +23,6 @@ npm ci
 npm run build
 npm test
 ```
-
-Then, in your project: `npm install <path to call4agents/js>`.
 
 ## How to use it
 
