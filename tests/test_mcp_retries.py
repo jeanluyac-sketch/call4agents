@@ -20,10 +20,10 @@ def check(name, ok, detail=""):
 
 def main() -> int:
     check("control: unguarded tool pays twice after a client retry", mcp_retries.scenario(guard=False) == 2)
-    with tempfile.TemporaryDirectory() as tmp:
-        c4a.init(str(Path(tmp) / "ledger.sqlite"))
-        check("c4a.effect: the same retry pays once", mcp_retries.scenario(guard=True) == 1)
-        check("the retry returns the first refund", mcp_retries.REFUNDS == [("A-100", 40)], str(mcp_retries.REFUNDS))
+    tmp = tempfile.mkdtemp(prefix="c4a-mcp-retries-")
+    c4a.init(str(Path(tmp) / "ledger.sqlite"))
+    check("c4a.effect: the same retry pays once", mcp_retries.scenario(guard=True) == 1)
+    check("the retry returns the first refund", mcp_retries.REFUNDS == [("A-100", 40)], str(mcp_retries.REFUNDS))
     print("FAILED: " + ", ".join(FAILED) if FAILED else "all checks passed")
     return 1 if FAILED else 0
 

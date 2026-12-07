@@ -54,6 +54,6 @@ def scenario(guard: bool) -> int:
 
 if __name__ == "__main__":
     scenario(guard=False)
-    with tempfile.TemporaryDirectory() as tmp:
-        c4a.init(str(Path(tmp) / "ledger.sqlite"))
-        scenario(guard=True)
+    tmp = tempfile.mkdtemp(prefix="c4a-mcp-retries-")
+    c4a.init(str(Path(tmp) / "ledger.sqlite"))
+    scenario(guard=True)
